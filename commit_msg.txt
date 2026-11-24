@@ -1,0 +1,9 @@
+feat: implement interactive zone drawing UI for Mode 1 investigations
+
+- Add ZoneDrawingCanvas.tsx with interactive polygon drawing, snap-to-close, undo, clear-all, edit, and delete
+- Support 4 zone classifications: Restricted, Observation, Entry, and Exit zones
+- Mathematical coordinate normalization accounting for canvas letterboxing and aspect ratio
+- Add Pydantic v2 field validator for ZonePolygon in backend schemas
+- Update SuspiciousActivityDetector to use custom zones and log fallback behavior
+- Add 5 new tests in test_investigation_modes.py (25/25 passing)
+- Zero TypeScript build errors

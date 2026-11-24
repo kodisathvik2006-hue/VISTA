@@ -36,8 +36,16 @@ class SuspiciousActivityDetector:
         self.height = height
 
         self.zones: list[ZonePolygon] = list(config.restricted_zones)
-        # Default fallback zones if none provided
+        self.is_custom_zones: bool = len(self.zones) > 0
+
+        # Sensible documented behavior when no zones are configured:
+        # Default baseline perimeter in lower quadrant for zero-config quick starts,
+        # while alerting investigators through server logs and UI feedback.
         if not self.zones:
+            logger.warning(
+                "No custom surveillance zones provided in SuspiciousActivityConfig. "
+                "Applying fallback baseline 'Restricted Zone Alpha' (bottom-left quadrant)."
+            )
             self.zones = [
                 ZonePolygon(
                     zone_id="restricted_perimeter",
@@ -46,6 +54,12 @@ class SuspiciousActivityDetector:
                     is_restricted=True,
                 )
             ]
+        else:
+            logger.info(
+                "SuspiciousActivityDetector initialized with %d custom zone(s): %s",
+                len(self.zones),
+                [z.name for z in self.zones],
+            )
 
         # Per-track state
         self.track_positions: dict[int, list[tuple[float, float, float]]] = {}  # track_id -> [(time, x, y)]

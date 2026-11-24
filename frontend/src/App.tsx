@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import ZoneDrawingCanvas from "./components/ZoneDrawingCanvas";
 import {
   analyzeVideo,
   createInvestigation,
@@ -18,6 +19,7 @@ import type {
   InvestigationMode,
   ReviewStatus,
   VideoAnalyzeResponse,
+  ZonePolygon,
 } from "./types/api";
 import { NeurovisionApiError } from "./types/api";
 
@@ -70,6 +72,8 @@ export default function App() {
   // Mode 1: Suspicious Activity Config State
   const [stopDurationThreshold, setStopDurationThreshold] = useState<number>(4.0);
   const [repeatedCrossingThreshold, setRepeatedCrossingThreshold] = useState<number>(3);
+  // Zone polygons drawn by the investigator via ZoneDrawingCanvas (normalized [0..1] coords)
+  const [suspiciousZones, setSuspiciousZones] = useState<ZonePolygon[]>([]);
 
   // Mode 3: Accident Config State
   const [ttcThreshold, setTtcThreshold] = useState<number>(1.5);
@@ -225,6 +229,7 @@ export default function App() {
         suspicious_config:
           selectedMode === "suspicious_activity"
             ? {
+                restricted_zones: suspiciousZones, // user-drawn polygons (may be empty → backend uses default)
                 stop_duration_threshold_seconds: stopDurationThreshold,
                 repeated_crossing_threshold: repeatedCrossingThreshold,
                 confidence_threshold: confThreshold,
@@ -717,6 +722,30 @@ export default function App() {
                 {/* MODE 1: SUSPICIOUS ACTIVITY CONFIG */}
                 {selectedMode === "suspicious_activity" && (
                   <div className="space-y-6">
+                    {/* Interactive Zone Drawing Canvas */}
+                    <div className="panel p-6 border-accent-500/30">
+                      <div className="flex items-center justify-between mb-4">
+                        <div>
+                          <h4 className="font-semibold text-white">Surveillance Zone Configuration</h4>
+                          <p className="text-xs text-slate-400">
+                            Draw custom polygons directly onto the representative video frame to define restricted perimeters, entry/exit checkpoints, or observation zones.
+                          </p>
+                        </div>
+                      </div>
+                      {previewSrc ? (
+                        <ZoneDrawingCanvas
+                          previewSrc={previewSrc}
+                          videoWidth={analyzedVideo.metadata.width}
+                          videoHeight={analyzedVideo.metadata.height}
+                          onZonesChange={setSuspiciousZones}
+                        />
+                      ) : (
+                        <div className="rounded-xl border border-white/10 bg-ink-800 p-4 text-xs text-slate-400">
+                          Awaiting representative frame preview…
+                        </div>
+                      )}
+                    </div>
+
                     <div className="grid gap-6 sm:grid-cols-2 panel p-6">
                       <div>
                         <label className="text-xs uppercase tracking-wide text-slate-400">

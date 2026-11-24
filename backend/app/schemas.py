@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class ErrorBody(BaseModel):
@@ -109,6 +109,26 @@ class ZonePolygon(BaseModel):
     name: str
     points: list[list[float]] = []  # Normalized [[x, y], ...] in 0.0-1.0
     is_restricted: bool = True
+
+    @field_validator("points")
+    @classmethod
+    def validate_normalized_polygon(cls, v: list[list[float]]) -> list[list[float]]:
+        if not v:
+            return v
+        if len(v) < 3:
+            raise ValueError("Polygon must have at least 3 vertices to define a valid zone.")
+        cleaned: list[list[float]] = []
+        for idx, pt in enumerate(v):
+            if len(pt) != 2:
+                raise ValueError(f"Vertex at index {idx} must have exactly 2 coordinates [x, y], got {pt}")
+            x = float(pt[0])
+            y = float(pt[1])
+            if not (-0.05 <= x <= 1.05 and -0.05 <= y <= 1.05):
+                raise ValueError(
+                    f"Vertex at index {idx} has coordinate [{x}, {y}] outside normalized [0.0, 1.0] range."
+                )
+            cleaned.append([max(0.0, min(1.0, x)), max(0.0, min(1.0, y))])
+        return cleaned
 
 
 class SuspiciousActivityConfig(BaseModel):
