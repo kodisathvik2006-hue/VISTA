@@ -25,7 +25,7 @@ import type {
 } from "./types/api";
 import { NeurovisionApiError } from "./types/api";
 
-type NavSection = "investigate" | "history" | "about";
+type NavSection = "investigate" | "history";
 type WorkflowStep = "upload" | "select_mode" | "configure" | "results";
 type UploadStatus = "idle" | "uploading" | "ready" | "error";
 type EventFilter = "all" | "pending" | "verified" | "dismissed";
@@ -513,13 +513,6 @@ export default function App() {
               )}
             </span>
           </NavButton>
-
-          <NavButton active={navSection === "about"} onClick={() => setNavSection("about")}>
-            <span className="flex items-center gap-2.5">
-              <span>⚖️</span>
-              <span>About VISTA & Ethical Bounds</span>
-            </span>
-          </NavButton>
         </nav>
 
         {/* Bottom Engine Badge */}
@@ -542,9 +535,7 @@ export default function App() {
         <header className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
           <div>
             <h2 className="text-xl font-bold md:text-2xl text-white">
-              {navSection === "about"
-                ? "Platform Architecture & Ethical Governance"
-                : navSection === "history"
+              {navSection === "history"
                 ? "Historical Investigation Registry"
                 : currentStep === "upload"
                 ? "Step 1: Video Stream Ingestion & Container Probe"
@@ -555,9 +546,7 @@ export default function App() {
                 : "Step 4: Investigation Evidence & Incident Review"}
             </h2>
             <p className="text-xs text-slate-400 mt-1">
-              {navSection === "about"
-                ? "Transparent architectural boundaries, privacy safeguards, and physical model constraints."
-                : navSection === "history"
+              {navSection === "history"
                 ? "Audit previously executed surveillance investigations, verify evidence clips, and review records."
                 : currentStep === "select_mode"
                 ? "Choose an investigation discipline tailored to your security or traffic analysis requirement."
@@ -571,10 +560,7 @@ export default function App() {
           <HealthBadge health={health} error={healthError} />
         </header>
 
-        {/* VIEW 1: ABOUT VISTA & ETHICAL BOUNDS */}
-        {navSection === "about" && <AboutView />}
-
-        {/* VIEW 2: INVESTIGATION HISTORY */}
+        {/* VIEW 1: INVESTIGATION HISTORY */}
         {navSection === "history" && (
           <InvestigationHistoryView
             jobs={historyJobs}
@@ -1815,82 +1801,6 @@ function InvestigationHistoryView({
           </div>
         </div>
       )}
-    </div>
-  );
-}
-
-// -------------------------------------------------------------------------
-// View: About VISTA & Ethical Bounds
-// -------------------------------------------------------------------------
-
-function AboutView() {
-  return (
-    <div className="space-y-6">
-      <div className="panel p-6 border-accent-500/30 bg-accent-500/5">
-        <span className="rounded-full bg-accent-500/20 px-3 py-1 text-xs font-semibold uppercase tracking-wider text-accent-300">
-          Architecture & Governance
-        </span>
-        <h3 className="mt-3 text-lg font-bold text-white">
-          VISTA — Video Intelligence & Smart Tracking Analytics (NEUROVISION)
-        </h3>
-        <p className="mt-2 text-sm text-slate-300 leading-relaxed">
-          VISTA is an investigation-directed video intelligence platform designed for police and traffic surveillance analysis.
-          Unlike generic surveillance systems that indiscriminately track every visible entity, VISTA enforces a focused four-step
-          investigative workflow with strict human-in-the-loop audit governance.
-        </p>
-      </div>
-
-      <div className="grid gap-6 md:grid-cols-2">
-        <div className="panel p-6 space-y-3">
-          <h4 className="font-bold text-accent-400 text-sm">Target Isolation Principle</h4>
-          <p className="text-xs text-slate-300 leading-relaxed">
-            Persistent tracking IDs are assigned <strong>exclusively</strong> to investigator-selected targets. Background objects
-            and passerby vehicles are not persistently indexed, preventing mass surveillance and arbitrary indexing.
-          </p>
-        </div>
-
-        <div className="panel p-6 space-y-3">
-          <h4 className="font-bold text-accent-400 text-sm">Zero Biometrics & No Facial Recognition</h4>
-          <p className="text-xs text-slate-300 leading-relaxed">
-            The platform strictly rejects biometric identity profiling. All detections are categorized by generic physical classes
-            (e.g., person, car, motorcycle, truck, bus) and dominant color extraction without individual identity inference.
-          </p>
-        </div>
-
-        <div className="panel p-6 space-y-3">
-          <h4 className="font-bold text-accent-400 text-sm">Uncalibrated Optical Telemetry</h4>
-          <p className="text-xs text-slate-300 leading-relaxed">
-            All spatial speeds, Time-To-Collision (TTC), and distance metrics are uncalibrated pixel-space approximations unless an
-            extrinsic camera calibration matrix is configured. Metrics are provided for relative indicator scoring only.
-          </p>
-        </div>
-
-        <div className="panel p-6 space-y-3">
-          <h4 className="font-bold text-accent-400 text-sm">Human-in-the-Loop Audit Requirement</h4>
-          <p className="text-xs text-slate-300 leading-relaxed">
-            All AI-generated flags are preliminary physical indicators. Automated punitive or judicial decisions are explicitly prohibited;
-            every incident requires human investigator verification (Verified Incident vs False Positive).
-          </p>
-        </div>
-      </div>
-
-      <div className="panel p-6 border-amber-500/30 bg-amber-500/5 space-y-3">
-        <h4 className="font-bold text-amber-300 text-sm">Documented System Boundaries & Known Limitations</h4>
-        <ul className="text-xs text-slate-300 space-y-2 leading-relaxed">
-          <li>
-            • <strong>Mode 4 Altercation Detection:</strong> The current implementation evaluates spatial proximity and kinetic motion energy variation.
-            It does not include a temporal action recognition model (VideoMAE / SlowFast).
-          </li>
-          <li>
-            • <strong>Mode 3 Accident Detection:</strong> Collision courses and TTC calculations are 2D optical approximations. Perspective convergence
-            can generate potential collision flags that require human review to confirm physical contact.
-          </li>
-          <li>
-            • <strong>License Plate Recognition (OCR):</strong> The platform provides a field for manual criteria filtering; full automated OCR engine
-            integration is designated for future hardware-specific deployment.
-          </li>
-        </ul>
-      </div>
     </div>
   );
 }
