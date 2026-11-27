@@ -3,10 +3,12 @@ import ZoneDrawingCanvas from "./components/ZoneDrawingCanvas";
 import {
   analyzeVideo,
   createInvestigation,
+  deleteInvestigation,
   getCandidates,
   getHealth,
   getInvestigation,
   getInvestigationResults,
+  listInvestigations,
   resolveAssetUrl,
   updateEventReview,
 } from "./services/api";
@@ -23,9 +25,10 @@ import type {
 } from "./types/api";
 import { NeurovisionApiError } from "./types/api";
 
-type NavSection = "investigate" | "overview";
+type NavSection = "investigate" | "history" | "about";
 type WorkflowStep = "upload" | "select_mode" | "configure" | "results";
 type UploadStatus = "idle" | "uploading" | "ready" | "error";
+type EventFilter = "all" | "pending" | "verified" | "dismissed";
 
 const ACCEPTED = ".mp4,.avi,.mov,.mkv,.webm";
 
@@ -42,6 +45,22 @@ function formatDuration(seconds: number): string {
     .toString()
     .padStart(2, "0");
   return `${mins}:${secs}`;
+}
+
+function formatIsoDate(isoStr?: string | null): string {
+  if (!isoStr) return "N/A";
+  try {
+    const d = new Date(isoStr);
+    return d.toLocaleString(undefined, {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+  } catch {
+    return isoStr;
+  }
 }
 
 export default function App() {
@@ -72,7 +91,6 @@ export default function App() {
   // Mode 1: Suspicious Activity Config State
   const [stopDurationThreshold, setStopDurationThreshold] = useState<number>(4.0);
   const [repeatedCrossingThreshold, setRepeatedCrossingThreshold] = useState<number>(3);
-  // Zone polygons drawn by the investigator via ZoneDrawingCanvas (normalized [0..1] coords)
   const [suspiciousZones, setSuspiciousZones] = useState<ZonePolygon[]>([]);
 
   // Mode 3: Accident Config State
@@ -90,6 +108,15 @@ export default function App() {
   const [invResults, setInvResults] = useState<InvestigationJobDetailResponse | null>(null);
   const [invError, setInvError] = useState<string | null>(null);
   const [isLaunchingJob, setIsLaunchingJob] = useState(false);
+
+  // Investigation History State
+  const [historyJobs, setHistoryJobs] = useState<InvestigationJobResponse[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+
+  // Incident Event Filter State
+  const [eventFilter, setEventFilter] = useState<EventFilter>("all");
+  const [selectedEventType, setSelectedEventType] = useState<string>("all");
 
   // Polling ref for investigation job
   const pollTimerRef = useRef<number | null>(null);
@@ -114,6 +141,26 @@ export default function App() {
       cancelled = true;
     };
   }, []);
+
+  // Fetch history whenever history view is opened
+  useEffect(() => {
+    if (navSection === "history") {
+      loadHistory();
+    }
+  }, [navSection]);
+
+  async function loadHistory() {
+    setHistoryLoading(true);
+    setHistoryError(null);
+    try {
+      const jobs = await listInvestigations();
+      setHistoryJobs(jobs);
+    } catch (err: unknown) {
+      setHistoryError(err instanceof Error ? err.message : "Failed to load investigation history.");
+    } finally {
+      setHistoryLoading(false);
+    }
+  }
 
   // Poll active investigation job
   useEffect(() => {
@@ -229,7 +276,7 @@ export default function App() {
         suspicious_config:
           selectedMode === "suspicious_activity"
             ? {
-                restricted_zones: suspiciousZones, // user-drawn polygons (may be empty → backend uses default)
+                restricted_zones: suspiciousZones,
                 stop_duration_threshold_seconds: stopDurationThreshold,
                 repeated_crossing_threshold: repeatedCrossingThreshold,
                 confidence_threshold: confThreshold,
@@ -264,10 +311,10 @@ export default function App() {
     }
   }
 
-  async function handleUpdateReview(eventId: string, status: ReviewStatus) {
+  async function handleUpdateReview(eventId: string, status: ReviewStatus, notes?: string) {
     if (!currentInvJob || !invResults) return;
     try {
-      const updatedEvent = await updateEventReview(currentInvJob.job_id, eventId, status);
+      const updatedEvent = await updateEventReview(currentInvJob.job_id, eventId, status, notes);
       setInvResults({
         ...invResults,
         events: invResults.events.map((e) => (e.event_id === eventId ? updatedEvent : e)),
@@ -282,6 +329,34 @@ export default function App() {
       });
     } catch (err: unknown) {
       console.error("Failed to update event review status:", err);
+    }
+  }
+
+  async function handleOpenHistoricalJob(jobId: string) {
+    try {
+      const detail = await getInvestigationResults(jobId);
+      setCurrentInvJob(detail);
+      setInvResults(detail);
+      setNavSection("investigate");
+      setCurrentStep("results");
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : "Failed to load investigation details.");
+    }
+  }
+
+  async function handleDeleteHistoricalJob(jobId: string) {
+    if (!confirm(`Are you sure you want to delete investigation ${jobId.slice(0, 8)}?`)) {
+      return;
+    }
+    try {
+      await deleteInvestigation(jobId);
+      await loadHistory();
+      if (currentInvJob?.job_id === jobId) {
+        setCurrentInvJob(null);
+        setInvResults(null);
+      }
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : "Failed to delete investigation.");
     }
   }
 
@@ -301,7 +376,6 @@ export default function App() {
     const clickX = (e.clientX - rect.left) * scaleX;
     const clickY = (e.clientY - rect.top) * scaleY;
 
-    // Find candidate containing click point
     const match = candidates.find((c) => {
       const [x1, y1, x2, y2] = c.bbox;
       return clickX >= x1 && clickX <= x2 && clickY >= y1 && clickY <= y2;
@@ -332,81 +406,146 @@ export default function App() {
     [analyzedVideo]
   );
 
+  // Filtered events calculation
+  const filteredEvents = useMemo(() => {
+    if (!invResults?.events) return [];
+    return invResults.events.filter((ev) => {
+      // Review status filter
+      if (eventFilter === "pending" && ev.review_status !== "Pending Human Review") return false;
+      if (eventFilter === "verified" && ev.review_status !== "Verified Incident") return false;
+      if (eventFilter === "dismissed" && ev.review_status !== "False Positive - Dismissed") return false;
+
+      // Event category filter
+      if (selectedEventType !== "all" && ev.event_type !== selectedEventType) return false;
+
+      return true;
+    });
+  }, [invResults, eventFilter, selectedEventType]);
+
+  const uniqueEventTypes = useMemo(() => {
+    if (!invResults?.events) return [];
+    return Array.from(new Set(invResults.events.map((e) => e.event_type)));
+  }, [invResults]);
+
+  const eventCounts = useMemo(() => {
+    if (!invResults?.events) return { all: 0, pending: 0, verified: 0, dismissed: 0 };
+    return {
+      all: invResults.events.length,
+      pending: invResults.events.filter((e) => e.review_status === "Pending Human Review").length,
+      verified: invResults.events.filter((e) => e.review_status === "Verified Incident").length,
+      dismissed: invResults.events.filter((e) => e.review_status === "False Positive - Dismissed").length,
+    };
+  }, [invResults]);
+
   return (
     <div className="flex min-h-screen bg-ink-950 text-slate-100 font-sans">
-      {/* Sidebar */}
-      <aside className="hidden w-72 shrink-0 border-r border-white/10 bg-ink-900/90 p-5 md:flex md:flex-col">
+      {/* Sidebar Navigation */}
+      <aside className="hidden w-72 shrink-0 border-r border-white/10 bg-ink-900/95 p-5 md:flex md:flex-col">
+        {/* Brand Header */}
         <div className="mb-6">
-          <p className="text-xs uppercase tracking-[0.2em] text-accent-400 font-mono">VISTA Platform</p>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight text-white">NEUROVISION</h1>
+          <p className="text-[11px] uppercase tracking-[0.25em] text-accent-400 font-mono font-bold">VISTA Platform</p>
+          <h1 className="mt-1 text-2xl font-black tracking-tight text-white flex items-center gap-2">
+            NEUROVISION
+            <span className="inline-block h-2 w-2 rounded-full bg-accent-400 animate-pulse"></span>
+          </h1>
           <p className="mt-1 text-xs text-slate-400">Investigation-Based Video Intelligence</p>
         </div>
 
-        {/* Workflow Progression Stepper */}
-        <div className="mb-6 rounded-xl border border-white/10 bg-ink-800/60 p-4">
-          <p className="text-xs uppercase tracking-wider text-slate-400 font-medium mb-3">Investigation Flow</p>
-          <nav className="space-y-2 text-xs">
-            <StepItem
-              number="1"
-              label="Video Ingestion"
-              active={currentStep === "upload"}
-              completed={Boolean(analyzedVideo)}
-              onClick={() => setCurrentStep("upload")}
-            />
-            <StepItem
-              number="2"
-              label="Investigation Mode"
-              active={currentStep === "select_mode"}
-              completed={Boolean(analyzedVideo && currentStep !== "upload")}
-              disabled={!analyzedVideo}
-              onClick={() => analyzedVideo && setCurrentStep("select_mode")}
-            />
-            <StepItem
-              number="3"
-              label="Mode Configuration"
-              active={currentStep === "configure"}
-              completed={Boolean(currentInvJob)}
-              disabled={!analyzedVideo}
-              onClick={() => analyzedVideo && setCurrentStep("configure")}
-            />
-            <StepItem
-              number="4"
-              label="Evidence & Incident Review"
-              active={currentStep === "results"}
-              completed={invResults?.status === "completed"}
-              disabled={!currentInvJob}
-              onClick={() => currentInvJob && setCurrentStep("results")}
-            />
-          </nav>
-        </div>
+        {/* 4-Step Investigation Flow (Shown inside Investigation Console) */}
+        {navSection === "investigate" && (
+          <div className="mb-6 rounded-xl border border-white/10 bg-ink-800/60 p-4">
+            <p className="text-xs uppercase tracking-wider text-slate-400 font-semibold mb-3">Investigation Flow</p>
+            <nav className="space-y-1.5 text-xs">
+              <StepItem
+                number="1"
+                label="Video Ingestion"
+                active={currentStep === "upload"}
+                completed={Boolean(analyzedVideo)}
+                onClick={() => setCurrentStep("upload")}
+              />
+              <StepItem
+                number="2"
+                label="Investigation Mode"
+                active={currentStep === "select_mode"}
+                completed={Boolean(analyzedVideo && currentStep !== "upload")}
+                disabled={!analyzedVideo}
+                onClick={() => analyzedVideo && setCurrentStep("select_mode")}
+              />
+              <StepItem
+                number="3"
+                label="Mode Configuration"
+                active={currentStep === "configure"}
+                completed={Boolean(currentInvJob)}
+                disabled={!analyzedVideo}
+                onClick={() => analyzedVideo && setCurrentStep("configure")}
+              />
+              <StepItem
+                number="4"
+                label="Evidence & Incident Review"
+                active={currentStep === "results"}
+                completed={invResults?.status === "completed"}
+                disabled={!currentInvJob}
+                onClick={() => currentInvJob && setCurrentStep("results")}
+              />
+            </nav>
+          </div>
+        )}
 
-        {/* Navigation buttons */}
-        <nav className="space-y-1 text-sm">
+        {/* Primary View Switcher */}
+        <nav className="space-y-1 text-sm font-medium">
           <NavButton active={navSection === "investigate"} onClick={() => setNavSection("investigate")}>
-            Investigation Console
+            <span className="flex items-center gap-2.5">
+              <span>🔬</span>
+              <span>Investigation Console</span>
+            </span>
           </NavButton>
-          <NavButton active={navSection === "overview"} onClick={() => setNavSection("overview")}>
-            Architecture & Ethical Bounds
+
+          <NavButton active={navSection === "history"} onClick={() => setNavSection("history")}>
+            <span className="flex items-center justify-between w-full">
+              <span className="flex items-center gap-2.5">
+                <span>📁</span>
+                <span>Investigation History</span>
+              </span>
+              {historyJobs.length > 0 && (
+                <span className="rounded-full bg-accent-500/20 text-accent-300 px-2 py-0.5 text-[10px] font-mono font-bold">
+                  {historyJobs.length}
+                </span>
+              )}
+            </span>
+          </NavButton>
+
+          <NavButton active={navSection === "about"} onClick={() => setNavSection("about")}>
+            <span className="flex items-center gap-2.5">
+              <span>⚖️</span>
+              <span>About VISTA & Ethical Bounds</span>
+            </span>
           </NavButton>
         </nav>
 
-        {/* System telemetry note */}
-        <div className="mt-auto space-y-2">
-          <div className="rounded-xl border border-accent-500/30 bg-accent-500/10 p-3 text-xs text-slate-300">
-            <p className="font-semibold text-accent-400">Target Isolation Active:</p>
-            VISTA does not blindly assign persistent IDs to every object. Persistent tracking is isolated exclusively to investigator-selected targets.
+        {/* Bottom Engine Badge */}
+        <div className="mt-auto pt-6 border-t border-white/5">
+          <div className="rounded-xl border border-white/10 bg-ink-800/50 p-3 text-xs text-slate-400">
+            <div className="flex items-center justify-between font-mono text-[11px] text-slate-300">
+              <span>VISTA Core</span>
+              <span className="text-accent-400 font-semibold">v0.2.0</span>
+            </div>
+            <p className="mt-1 text-[11px] text-slate-400">
+              YOLOv8n Object Inference & ByteTrack Motion Engine.
+            </p>
           </div>
         </div>
       </aside>
 
-      {/* Main Content Area */}
+      {/* Main Workspace Area */}
       <main className="flex-1 p-4 md:p-8 overflow-y-auto">
         {/* Top Header */}
         <header className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
           <div>
             <h2 className="text-xl font-bold md:text-2xl text-white">
-              {navSection === "overview"
-                ? "Platform System Architecture & Constraints"
+              {navSection === "about"
+                ? "Platform Architecture & Ethical Governance"
+                : navSection === "history"
+                ? "Historical Investigation Registry"
                 : currentStep === "upload"
                 ? "Step 1: Video Stream Ingestion & Container Probe"
                 : currentStep === "select_mode"
@@ -416,10 +555,14 @@ export default function App() {
                 : "Step 4: Investigation Evidence & Incident Review"}
             </h2>
             <p className="text-xs text-slate-400 mt-1">
-              {currentStep === "select_mode"
-                ? "Choose an investigation discipline tailored to your security or forensic requirement."
+              {navSection === "about"
+                ? "Transparent architectural boundaries, privacy safeguards, and physical model constraints."
+                : navSection === "history"
+                ? "Audit previously executed surveillance investigations, verify evidence clips, and review records."
+                : currentStep === "select_mode"
+                ? "Choose an investigation discipline tailored to your security or traffic analysis requirement."
                 : currentStep === "configure"
-                ? "Define observable event rules or confirm candidate target before launching inference."
+                ? "Define observable zone rules or confirm candidate target before launching inference."
                 : currentStep === "results"
                 ? "Audit flagged incidents, inspect target kinematics, and record investigator review decisions."
                 : "OpenCV container-level validation with path-isolated UUID governance."}
@@ -428,9 +571,23 @@ export default function App() {
           <HealthBadge health={health} error={healthError} />
         </header>
 
-        {navSection === "overview" ? (
-          <OverviewView />
-        ) : (
+        {/* VIEW 1: ABOUT VISTA & ETHICAL BOUNDS */}
+        {navSection === "about" && <AboutView />}
+
+        {/* VIEW 2: INVESTIGATION HISTORY */}
+        {navSection === "history" && (
+          <InvestigationHistoryView
+            jobs={historyJobs}
+            loading={historyLoading}
+            error={historyError}
+            onRefresh={loadHistory}
+            onOpenJob={handleOpenHistoricalJob}
+            onDeleteJob={handleDeleteHistoricalJob}
+          />
+        )}
+
+        {/* VIEW 3: INVESTIGATION CONSOLE WORKFLOW */}
+        {navSection === "investigate" && (
           <div>
             {/* STEP 1: UPLOAD & CONTAINER PROBE */}
             {currentStep === "upload" && (
@@ -444,7 +601,7 @@ export default function App() {
                   />
                   <StatusPanel status={uploadStatus} message={uploadMessage} />
                   {analyzedVideo && (
-                    <div className="panel p-6 border-accent-500/40 bg-accent-500/10 flex items-center justify-between">
+                    <div className="panel p-6 border-accent-500/40 bg-accent-500/10 flex flex-wrap items-center justify-between gap-4">
                       <div>
                         <h4 className="font-semibold text-white">Container Readability Verified</h4>
                         <p className="text-xs text-slate-300 mt-1">
@@ -454,7 +611,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setCurrentStep("select_mode")}
-                        className="rounded-xl bg-accent-500 px-5 py-2.5 text-sm font-semibold text-ink-950 hover:bg-accent-400 transition shadow-lg"
+                        className="rounded-xl bg-accent-500 px-6 py-2.5 text-sm font-bold text-ink-950 hover:bg-accent-400 transition shadow-lg"
                       >
                         Select Investigation Mode &rarr;
                       </button>
@@ -471,18 +628,18 @@ export default function App() {
             {/* STEP 2: INVESTIGATION MODE SELECTION */}
             {currentStep === "select_mode" && (
               <div className="space-y-6">
-                <div className="rounded-xl border border-white/10 bg-ink-900/60 p-4 flex items-center justify-between">
+                <div className="rounded-xl border border-white/10 bg-ink-900/60 p-4 flex flex-wrap items-center justify-between gap-3">
                   <div className="text-sm">
                     <span className="text-slate-400">Active Video:</span>{" "}
                     <span className="font-semibold text-white">{analyzedVideo?.original_filename}</span>{" "}
-                    <span className="text-slate-500">
-                      ({analyzedVideo?.metadata.width}×{analyzedVideo?.metadata.height}, {analyzedVideo?.metadata.frame_count} frames)
+                    <span className="text-slate-500 text-xs font-mono">
+                      ({analyzedVideo?.metadata.width}×{analyzedVideo?.metadata.height}, {analyzedVideo?.metadata.frame_count} frames, {analyzedVideo?.metadata.fps} FPS)
                     </span>
                   </div>
                   <button
                     type="button"
                     onClick={() => setCurrentStep("upload")}
-                    className="text-xs text-slate-400 hover:text-white transition"
+                    className="text-xs text-slate-400 hover:text-white transition underline underline-offset-4"
                   >
                     &larr; Replace Video
                   </button>
@@ -496,7 +653,7 @@ export default function App() {
                     title="1. Detect Suspicious Activity Indicators"
                     subtitle="Zone Perimeter & Observational Security"
                     description="Evaluates observable physical events such as restricted-zone entry, unusual stationary stops in monitored zones, and repeated crossing patterns."
-                    ethicalNotice="Strictly observational. Does not classify people as criminals or infer personal suspicion."
+                    ethicalNotice="Strictly observational. Analyzes physical movement across user-defined zones; does not infer human criminal intent."
                     selected={selectedMode === "suspicious_activity"}
                     onSelect={() => handleSelectMode("suspicious_activity")}
                   />
@@ -508,7 +665,7 @@ export default function App() {
                     title="2. Track a Specific Vehicle or Object"
                     subtitle="Target Isolation & Visual Forensic Following"
                     description="Select a candidate target by clicking its bounding box in a representative video frame or filtering by class and identifiable color. Persistent tracking IDs are restricted solely to the confirmed target."
-                    ethicalNotice="Target-only tracking. No facial recognition or biometric identity inference."
+                    ethicalNotice="Target-only tracking. Background objects are not indexed. No facial recognition or biometric scanning."
                     selected={selectedMode === "specific_target"}
                     onSelect={() => handleSelectMode("specific_target")}
                   />
@@ -520,7 +677,7 @@ export default function App() {
                     title="3. Detect Potential Accidents"
                     subtitle="Kinematic Trajectory & Collision Analysis"
                     description="Evaluates vehicle trajectory convergence, closing velocities, and estimated Time-To-Collision (TTC) to flag potential collision events and near-misses."
-                    ethicalNotice="Kinematic indicator only. All results are labeled potential incidents requiring human review."
+                    ethicalNotice="Uncalibrated kinematic proxy. All collision indicators require human investigator verification."
                     selected={selectedMode === "accident_detection"}
                     onSelect={() => handleSelectMode("accident_detection")}
                   />
@@ -530,9 +687,9 @@ export default function App() {
                     id="altercation_detection"
                     icon="⚠️"
                     title="4. Detect Possible Physical Altercations"
-                    subtitle="Interaction Interface & Action Modeling"
-                    description="Evaluates spatial proximity between individuals and erratic kinematic turbulence. Interfaces with temporal action models (VideoMAE / SlowFast) with mandatory human-in-the-loop audit."
-                    ethicalNotice="Transparent pipeline: YOLO alone does not detect fights. Preliminary indicators flagged for review."
+                    subtitle="Spatial Proximity & Motion Proxy"
+                    description="Monitors close physical proximity between individuals and erratic motion energy variance. Flags interaction clusters for investigator review."
+                    ethicalNotice="Proxy heuristic notice: Current pipeline uses spatial proximity and motion energy. Does not include temporal action recognition (VideoMAE/SlowFast)."
                     selected={selectedMode === "altercation_detection"}
                     onSelect={() => handleSelectMode("altercation_detection")}
                   />
@@ -570,7 +727,6 @@ export default function App() {
                 {/* MODE 2: SPECIFIC TARGET CONFIG */}
                 {selectedMode === "specific_target" && (
                   <div className="space-y-6">
-                    {/* Candidate Object Selector from Frame 0 */}
                     <div className="panel p-6 border-accent-500/30">
                       <div className="flex items-center justify-between mb-4">
                         <div>
@@ -580,11 +736,10 @@ export default function App() {
                           </p>
                         </div>
                         {candidatesLoading && (
-                          <span className="text-xs text-accent-400 animate-pulse">Detecting candidates on frame 0…</span>
+                          <span className="text-xs text-accent-400 animate-pulse font-mono">Detecting candidates on frame 0…</span>
                         )}
                       </div>
 
-                      {/* Interactive Visual Frame for Direct BBox Selection */}
                       {previewSrc && (
                         <div className="mb-4 relative rounded-xl overflow-hidden border border-white/10 bg-black flex justify-center group">
                           <img
@@ -594,7 +749,7 @@ export default function App() {
                             className="max-h-72 w-auto object-contain cursor-crosshair select-none"
                             title="Click directly inside any target bounding box to select"
                           />
-                          <div className="absolute top-2 left-2 bg-ink-950/80 border border-white/10 rounded px-2 py-1 text-[11px] text-slate-300 font-mono pointer-events-none">
+                          <div className="absolute top-2 left-2 bg-ink-950/80 border border-white/10 rounded px-2.5 py-1 text-[11px] text-slate-300 font-mono pointer-events-none">
                             💡 Direct Selection: Click bounding box on frame
                           </div>
                         </div>
@@ -643,7 +798,6 @@ export default function App() {
                       )}
                     </div>
 
-                    {/* Manual Target Filters & Criteria */}
                     <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4 panel p-6">
                       <div>
                         <label className="text-xs uppercase tracking-wide text-slate-400">Target Object Class</label>
@@ -704,7 +858,6 @@ export default function App() {
                       </div>
                     </div>
 
-                    {/* Ethical & Calibration Notice */}
                     <div className="rounded-xl border border-white/10 bg-ink-900 p-4 text-xs text-slate-300 space-y-1">
                       <p className="font-semibold text-accent-400">Target Isolation & Ethical Compliance:</p>
                       <p>
@@ -722,7 +875,6 @@ export default function App() {
                 {/* MODE 1: SUSPICIOUS ACTIVITY CONFIG */}
                 {selectedMode === "suspicious_activity" && (
                   <div className="space-y-6">
-                    {/* Interactive Zone Drawing Canvas */}
                     <div className="panel p-6 border-accent-500/30">
                       <div className="flex items-center justify-between mb-4">
                         <div>
@@ -779,7 +931,7 @@ export default function App() {
                           className="mt-2 w-full accent-accent-500"
                         />
                         <p className="text-xs text-slate-400 mt-1">
-                          Flags multiple back-and-forth crossings between monitored zones within a 30-second window.
+                          Flags multiple back-and-forth crossings between monitored zones within an observation window.
                         </p>
                       </div>
                     </div>
@@ -843,7 +995,7 @@ export default function App() {
                           className="mt-2 w-full accent-accent-500"
                         />
                         <p className="text-xs text-slate-400 mt-1">
-                          Monitors distance between interacting person detections.
+                          Monitors optical distance between interacting person detections.
                         </p>
                       </div>
 
@@ -867,10 +1019,10 @@ export default function App() {
                     </div>
 
                     <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-200">
-                      <p className="font-semibold">Action Recognition Pipeline Interface:</p>
+                      <p className="font-semibold">Action Recognition Pipeline Interface Notice:</p>
                       <p className="mt-1">
-                        YOLOv8 alone cannot classify human intent or fight actions. This interface triggers preliminary
-                        kinetic alerts and is designed for modular integration with temporal action models (VideoMAE / SlowFast).
+                        Current implementation evaluates spatial proximity and kinetic motion energy variation.
+                        Does not currently have a temporal action recognition model (VideoMAE / SlowFast) integrated.
                         All occurrences require human verification.
                       </p>
                     </div>
@@ -903,9 +1055,16 @@ export default function App() {
                     type="button"
                     onClick={handleLaunchInvestigation}
                     disabled={isLaunchingJob}
-                    className="rounded-xl bg-accent-500 px-8 py-3 text-sm font-bold text-ink-950 hover:bg-accent-400 disabled:opacity-50 transition shadow-lg"
+                    className="rounded-xl bg-accent-500 px-8 py-3 text-sm font-bold text-ink-950 hover:bg-accent-400 disabled:opacity-50 transition shadow-lg flex items-center gap-2"
                   >
-                    {isLaunchingJob ? "Launching Investigation…" : "Launch Investigation Worker &rarr;"}
+                    {isLaunchingJob ? (
+                      <>
+                        <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-ink-950 border-r-transparent"></span>
+                        <span>Launching Worker…</span>
+                      </>
+                    ) : (
+                      <span>Launch Investigation Worker &rarr;</span>
+                    )}
                   </button>
                 </div>
               </div>
@@ -963,7 +1122,42 @@ export default function App() {
                 {/* Completed Investigation View */}
                 {invResults && invResults.status === "completed" && (
                   <div className="space-y-6">
-                    {/* Mode 2: Target Telemetry HUD (Target Isolation Mode) */}
+                    {/* Top Action Header */}
+                    <div className="flex flex-wrap items-center justify-between gap-3 bg-ink-900/60 border border-white/10 rounded-xl p-4">
+                      <div className="text-sm">
+                        <span className="text-slate-400">Investigation Job:</span>{" "}
+                        <span className="font-mono text-accent-400 font-bold">{invResults.job_id.slice(0, 8)}</span>{" "}
+                        <span className="text-slate-500">|</span>{" "}
+                        <span className="text-slate-300 uppercase text-xs font-semibold">{invResults.mode}</span>{" "}
+                        <span className="text-slate-500">|</span>{" "}
+                        <span className="text-slate-400 text-xs">{formatIsoDate(invResults.created_at)}</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNavSection("history");
+                          }}
+                          className="rounded-lg bg-ink-800 border border-white/10 px-3 py-1.5 text-xs text-slate-300 hover:text-white transition"
+                        >
+                          View All in History
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCurrentStep("upload");
+                            setAnalyzedVideo(null);
+                            setCurrentInvJob(null);
+                            setInvResults(null);
+                          }}
+                          className="rounded-lg bg-accent-500/20 border border-accent-500/40 px-3 py-1.5 text-xs text-accent-300 hover:bg-accent-500/30 transition font-semibold"
+                        >
+                          + New Investigation
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Mode 2: Target Telemetry HUD */}
                     {invResults.summary?.target_telemetry && (
                       <div className="panel p-6 border-accent-500/40 bg-ink-900/80">
                         <div className="flex flex-wrap items-center justify-between border-b border-white/10 pb-4 mb-4 gap-2">
@@ -1020,7 +1214,6 @@ export default function App() {
                           </div>
                         </div>
 
-                        {/* Stopping & Lost Visibility Breakdown */}
                         <div className="mt-4 grid gap-4 md:grid-cols-2 text-xs">
                           <div className="rounded-xl bg-ink-800/60 p-3 border border-white/5">
                             <span className="font-semibold text-slate-300">Observed Stopping Intervals:</span>
@@ -1062,7 +1255,7 @@ export default function App() {
                     {/* Main Results Grid: Video Player + Incident Timeline */}
                     <div className="grid gap-6 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)]">
                       {/* Video Player */}
-                      <div className="panel overflow-hidden">
+                      <div className="panel overflow-hidden flex flex-col">
                         <div className="border-b border-white/10 px-6 py-4 flex items-center justify-between">
                           <div>
                             <h3 className="text-lg font-medium text-white">Investigation Evidence Video</h3>
@@ -1074,20 +1267,20 @@ export default function App() {
                             <a
                               href={resolveAssetUrl(invResults.annotated_video_url)}
                               download={`investigation_${invResults.job_id}.mp4`}
-                              className="rounded-lg bg-ink-800 border border-white/10 px-3 py-1.5 text-xs text-slate-300 hover:text-white hover:bg-white/5 transition"
+                              className="rounded-lg bg-ink-800 border border-white/10 px-3 py-1.5 text-xs text-slate-300 hover:text-white hover:bg-white/5 transition font-medium"
                             >
                               Download Video MP4
                             </a>
                           )}
                         </div>
-                        <div className="bg-black/60 p-4 flex justify-center">
+                        <div className="bg-black/80 p-4 flex-1 flex items-center justify-center">
                           {invResults.annotated_video_url ? (
                             <video
                               ref={videoPlayerRef}
                               src={resolveAssetUrl(invResults.annotated_video_url)}
                               controls
                               playsInline
-                              className="max-h-[460px] w-full rounded-lg object-contain bg-black"
+                              className="max-h-[480px] w-full rounded-lg object-contain bg-black shadow-inner"
                             />
                           ) : (
                             <div className="py-24 text-center text-xs text-slate-500">
@@ -1097,48 +1290,91 @@ export default function App() {
                         </div>
                       </div>
 
-                      {/* Flagged Incidents & Events with Human Review Controls */}
-                      <div className="panel p-6 flex flex-col h-[560px]">
-                        <div className="border-b border-white/10 pb-3 flex items-center justify-between">
+                      {/* Flagged Incidents & Events with Filter Tabs & Human Review Controls */}
+                      <div className="panel p-6 flex flex-col h-[580px]">
+                        <div className="border-b border-white/10 pb-3 flex flex-wrap items-center justify-between gap-2">
                           <div>
                             <h3 className="text-lg font-medium text-white">Flagged Incidents & Events</h3>
                             <p className="text-xs text-slate-400">
                               {invResults.events.length} observable event{invResults.events.length === 1 ? "" : "s"} logged.
                             </p>
                           </div>
-                          <span className="rounded-full bg-accent-500/10 text-accent-400 px-3 py-1 text-xs font-semibold">
-                            {invResults.summary?.review_pending_count ?? 0} Pending Review
+                          <span className="rounded-full bg-accent-500/10 text-accent-400 border border-accent-500/30 px-3 py-1 text-xs font-semibold">
+                            {eventCounts.pending} Pending Review
                           </span>
                         </div>
 
+                        {/* Event Filters Bar */}
+                        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-b border-white/5 pb-3">
+                          <div className="flex items-center gap-1 text-xs">
+                            <FilterTab
+                              label={`All (${eventCounts.all})`}
+                              active={eventFilter === "all"}
+                              onClick={() => setEventFilter("all")}
+                            />
+                            <FilterTab
+                              label={`Pending (${eventCounts.pending})`}
+                              active={eventFilter === "pending"}
+                              onClick={() => setEventFilter("pending")}
+                            />
+                            <FilterTab
+                              label={`Verified (${eventCounts.verified})`}
+                              active={eventFilter === "verified"}
+                              onClick={() => setEventFilter("verified")}
+                            />
+                            <FilterTab
+                              label={`Dismissed (${eventCounts.dismissed})`}
+                              active={eventFilter === "dismissed"}
+                              onClick={() => setEventFilter("dismissed")}
+                            />
+                          </div>
+
+                          {uniqueEventTypes.length > 1 && (
+                            <select
+                              value={selectedEventType}
+                              onChange={(e) => setSelectedEventType(e.target.value)}
+                              className="rounded bg-ink-800 border border-white/10 px-2 py-1 text-[11px] text-slate-300"
+                            >
+                              <option value="all">All Types</option>
+                              {uniqueEventTypes.map((t) => (
+                                <option key={t} value={t}>
+                                  {t.replace(/_/g, " ")}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+
                         {/* Event List */}
-                        <div className="flex-1 overflow-y-auto mt-4 space-y-3 pr-1">
-                          {invResults.events.length === 0 ? (
+                        <div className="flex-1 overflow-y-auto mt-3 space-y-3 pr-1">
+                          {filteredEvents.length === 0 ? (
                             <div className="text-center py-16 text-slate-400 text-xs">
-                              No incidents matching the configured criteria were flagged in this stream.
+                              {invResults.events.length === 0
+                                ? "No incidents matching the configured criteria were flagged in this stream."
+                                : "No incidents match the active filter."}
                             </div>
                           ) : (
-                            invResults.events.map((ev) => (
+                            filteredEvents.map((ev) => (
                               <div
                                 key={ev.event_id}
-                                className="rounded-xl bg-ink-800 border border-white/10 p-3 hover:border-accent-500/40 transition space-y-2"
+                                className="rounded-xl bg-ink-800/90 border border-white/10 p-3 hover:border-accent-500/40 transition space-y-2"
                               >
                                 <div className="flex items-center justify-between">
                                   <div className="flex items-center gap-2">
                                     <button
                                       type="button"
                                       onClick={() => seekToTimestamp(ev.start_time)}
-                                      className="rounded-md bg-accent-500/20 border border-accent-500/40 px-2 py-0.5 text-xs font-mono font-semibold text-accent-300 hover:bg-accent-500/30 transition flex items-center gap-1"
+                                      className="rounded-md bg-accent-500/20 border border-accent-500/40 px-2.5 py-1 text-xs font-mono font-semibold text-accent-300 hover:bg-accent-500/30 transition flex items-center gap-1.5"
                                       title="Click to jump video to incident timestamp"
                                     >
-                                      ▶ {ev.start_time.toFixed(2)}s (F#{ev.frame_index})
+                                      <span>▶</span> {ev.start_time.toFixed(2)}s (F#{ev.frame_index})
                                     </button>
                                     {ev.clip_url && (
                                       <a
                                         href={resolveAssetUrl(ev.clip_url)}
                                         target="_blank"
                                         rel="noreferrer"
-                                        className="rounded-md bg-ink-700/80 border border-white/10 px-2 py-0.5 text-[11px] font-mono text-slate-300 hover:text-white hover:bg-white/10 transition"
+                                        className="rounded-md bg-ink-700 border border-white/10 px-2 py-1 text-[11px] font-mono text-slate-300 hover:text-white hover:bg-white/10 transition"
                                         title="Download/Open focused incident snippet clip"
                                       >
                                         🎬 Clip
@@ -1164,21 +1400,21 @@ export default function App() {
                                     <button
                                       type="button"
                                       onClick={() => handleUpdateReview(ev.event_id, "Verified Incident")}
-                                      className={`px-2 py-0.5 rounded text-[11px] font-medium transition ${
+                                      className={`px-2.5 py-1 rounded text-[11px] font-medium transition ${
                                         ev.review_status === "Verified Incident"
                                           ? "bg-emerald-500 text-ink-950 font-bold"
-                                          : "bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
+                                          : "bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 border border-emerald-500/30"
                                       }`}
                                     >
-                                      Verify
+                                      Verify Incident
                                     </button>
                                     <button
                                       type="button"
                                       onClick={() => handleUpdateReview(ev.event_id, "False Positive - Dismissed")}
-                                      className={`px-2 py-0.5 rounded text-[11px] font-medium transition ${
+                                      className={`px-2.5 py-1 rounded text-[11px] font-medium transition ${
                                         ev.review_status === "False Positive - Dismissed"
                                           ? "bg-red-500 text-white font-bold"
-                                          : "bg-red-500/10 text-red-300 hover:bg-red-500/20"
+                                          : "bg-red-500/15 text-red-300 hover:bg-red-500/25 border border-red-500/30"
                                       }`}
                                     >
                                       Dismiss
@@ -1192,12 +1428,12 @@ export default function App() {
                       </div>
                     </div>
 
-                    {/* Evidence Frames Gallery */}
+                    {/* Key Evidence Snapshots Gallery */}
                     {invResults.evidence_frame_urls && invResults.evidence_frame_urls.length > 0 && (
                       <div className="panel p-6">
                         <h3 className="text-lg font-medium text-white mb-1">Key Evidence Snapshots</h3>
                         <p className="text-xs text-slate-400 mb-4">
-                          Extracted high-quality evidence keyframes captured at critical incident timestamps.
+                          Extracted high-quality evidence keyframes captured at critical incident timestamps. Click any snapshot to view or zoom.
                         </p>
                         <div className="grid gap-3 grid-cols-2 sm:grid-cols-4 lg:grid-cols-6">
                           {invResults.evidence_frame_urls.map((url, idx) => (
@@ -1222,10 +1458,12 @@ export default function App() {
                       </div>
                     )}
 
-                    {/* Audit Summary & Pipeline Notes */}
+                    {/* Forensic Audit & Compliance Record */}
                     <div className="panel p-6">
                       <div className="flex items-center justify-between mb-3">
-                        <h4 className="text-xs uppercase tracking-wide text-slate-400">Forensic Audit & Compliance Record</h4>
+                        <h4 className="text-xs uppercase tracking-wide text-slate-400 font-semibold">
+                          Forensic Audit & Compliance Record
+                        </h4>
                         <button
                           type="button"
                           onClick={handleExportJson}
@@ -1234,7 +1472,7 @@ export default function App() {
                           📥 Export Forensic Report (JSON)
                         </button>
                       </div>
-                      <div className="flex flex-wrap gap-4 text-xs text-slate-300">
+                      <div className="flex flex-wrap gap-6 text-xs text-slate-300">
                         <div>Processing Speed: <strong className="text-white">{invResults.summary?.fps_processed} FPS</strong></div>
                         <div>Total Frames Processed: <strong className="text-white">{invResults.summary?.total_frames_processed}</strong></div>
                         <div>Job Duration: <strong className="text-white">{invResults.summary?.processing_time_seconds}s</strong></div>
@@ -1257,7 +1495,7 @@ export default function App() {
 }
 
 // -------------------------------------------------------------------------
-// Sub-components
+// Navigation & Sub-components
 // -------------------------------------------------------------------------
 
 function StepItem({
@@ -1361,6 +1599,30 @@ function InvestigationModeCard({
   );
 }
 
+function FilterTab({
+  label,
+  active,
+  onClick,
+}: {
+  label: string;
+  active: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`rounded-lg px-2.5 py-1 transition ${
+        active
+          ? "bg-accent-500 text-ink-950 font-bold"
+          : "text-slate-400 hover:text-white hover:bg-white/5"
+      }`}
+    >
+      {label}
+    </button>
+  );
+}
+
 function ReviewBadge({ status }: { status: ReviewStatus }) {
   if (status === "Verified Incident") {
     return (
@@ -1397,7 +1659,7 @@ function NavButton({
       type="button"
       onClick={onClick}
       className={`w-full rounded-lg px-3 py-2 text-left transition ${
-        active ? "bg-accent-500/15 text-accent-400 font-medium" : "text-slate-300 hover:bg-white/5"
+        active ? "bg-accent-500/15 text-accent-400 font-semibold" : "text-slate-300 hover:bg-white/5"
       }`}
     >
       {children}
@@ -1427,45 +1689,215 @@ function HealthBadge({ health, error }: { health: HealthResponse | null; error: 
   );
 }
 
-function OverviewView() {
+// -------------------------------------------------------------------------
+// View: Investigation History
+// -------------------------------------------------------------------------
+
+function InvestigationHistoryView({
+  jobs,
+  loading,
+  error,
+  onRefresh,
+  onOpenJob,
+  onDeleteJob,
+}: {
+  jobs: InvestigationJobResponse[];
+  loading: boolean;
+  error: string | null;
+  onRefresh: () => void;
+  onOpenJob: (jobId: string) => void;
+  onDeleteJob: (jobId: string) => void;
+}) {
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4 panel p-6">
+        <div>
+          <h3 className="text-lg font-bold text-white">Investigation Registry</h3>
+          <p className="text-xs text-slate-400 mt-1">
+            Persisted surveillance investigation jobs and forensic compliance records.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onRefresh}
+          disabled={loading}
+          className="rounded-lg bg-ink-800 border border-white/10 px-4 py-2 text-xs text-slate-300 hover:text-white transition flex items-center gap-1.5"
+        >
+          <span>🔄</span>
+          <span>{loading ? "Refreshing…" : "Refresh Registry"}</span>
+        </button>
+      </div>
+
+      {error && (
+        <div className="rounded-xl border border-red-400/40 bg-red-500/10 p-4 text-xs text-red-200">
+          {error}
+        </div>
+      )}
+
+      {jobs.length === 0 ? (
+        <div className="panel p-12 text-center text-slate-400 text-xs">
+          <p className="text-base font-semibold text-white">No Historical Investigations</p>
+          <p className="mt-1">
+            Run a new investigation from the Investigation Console to generate forensic logs.
+          </p>
+        </div>
+      ) : (
+        <div className="panel overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs text-slate-300">
+              <thead className="bg-ink-900 border-b border-white/10 text-[11px] uppercase tracking-wider text-slate-400">
+                <tr>
+                  <th className="px-4 py-3">Investigation ID</th>
+                  <th className="px-4 py-3">Mode</th>
+                  <th className="px-4 py-3">Created</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3">Frames</th>
+                  <th className="px-4 py-3">Events Flagged</th>
+                  <th className="px-4 py-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/5">
+                {jobs.map((job) => (
+                  <tr key={job.job_id} className="hover:bg-white/5 transition">
+                    <td className="px-4 py-3 font-mono font-bold text-accent-400">
+                      {job.job_id.slice(0, 8)}
+                    </td>
+                    <td className="px-4 py-3 font-medium capitalize text-white">
+                      {job.mode.replace(/_/g, " ")}
+                    </td>
+                    <td className="px-4 py-3 text-slate-400 font-mono">
+                      {formatIsoDate(job.created_at)}
+                    </td>
+                    <td className="px-4 py-3">
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase ${
+                          job.status === "completed"
+                            ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                            : job.status === "failed"
+                            ? "bg-red-500/15 text-red-300 border border-red-500/30"
+                            : "bg-blue-500/15 text-blue-300 border border-blue-500/30 animate-pulse"
+                        }`}
+                      >
+                        {job.status}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 font-mono text-slate-300">
+                      {job.summary?.total_frames_processed ?? job.total_frames}
+                    </td>
+                    <td className="px-4 py-3">
+                      <span className="font-bold text-white">
+                        {job.summary?.total_events ?? 0}
+                      </span>{" "}
+                      <span className="text-[11px] text-slate-400">
+                        ({job.summary?.review_pending_count ?? 0} pending)
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-right space-x-2">
+                      <button
+                        type="button"
+                        onClick={() => onOpenJob(job.job_id)}
+                        className="rounded bg-accent-500/20 border border-accent-500/40 px-2.5 py-1 text-[11px] font-semibold text-accent-300 hover:bg-accent-500/30 transition"
+                      >
+                        Open / Review
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteJob(job.job_id)}
+                        className="rounded bg-red-500/10 border border-red-500/30 px-2.5 py-1 text-[11px] font-semibold text-red-300 hover:bg-red-500/20 transition"
+                      >
+                        Delete
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// -------------------------------------------------------------------------
+// View: About VISTA & Ethical Bounds
+// -------------------------------------------------------------------------
+
+function AboutView() {
   return (
     <div className="space-y-6">
       <div className="panel p-6 border-accent-500/30 bg-accent-500/5">
         <span className="rounded-full bg-accent-500/20 px-3 py-1 text-xs font-semibold uppercase tracking-wider text-accent-300">
-          Platform Governance
+          Architecture & Governance
         </span>
-        <h3 className="mt-3 text-lg font-semibold text-white">
-          Investigation-Based Video Intelligence Architecture
+        <h3 className="mt-3 text-lg font-bold text-white">
+          VISTA — Video Intelligence & Smart Tracking Analytics (NEUROVISION)
         </h3>
         <p className="mt-2 text-sm text-slate-300 leading-relaxed">
-          VISTA transforms video surveillance from generic, noisy tracking of every visible object into an
-          investigation-directed workflow. Persistent tracking is isolated exclusively to confirmed targets, and
-          incident flags operate with strict human-in-the-loop review.
+          VISTA is an investigation-directed video intelligence platform designed for police and traffic surveillance analysis.
+          Unlike generic surveillance systems that indiscriminately track every visible entity, VISTA enforces a focused four-step
+          investigative workflow with strict human-in-the-loop audit governance.
         </p>
       </div>
 
       <div className="grid gap-6 md:grid-cols-2">
-        <div className="panel p-5 space-y-3">
-          <h4 className="font-semibold text-accent-400 text-sm">Target Isolation & Privacy Governance</h4>
-          <ul className="text-xs text-slate-300 space-y-2">
-            <li>• Persistent tracking IDs are restricted exclusively to investigator-selected targets.</li>
-            <li>• No facial recognition or biometric identity classification is performed.</li>
-            <li>• All physical speed and coordinate telemetry are clearly designated as uncalibrated estimates unless extrinsic camera calibration is configured.</li>
-          </ul>
+        <div className="panel p-6 space-y-3">
+          <h4 className="font-bold text-accent-400 text-sm">Target Isolation Principle</h4>
+          <p className="text-xs text-slate-300 leading-relaxed">
+            Persistent tracking IDs are assigned <strong>exclusively</strong> to investigator-selected targets. Background objects
+            and passerby vehicles are not persistently indexed, preventing mass surveillance and arbitrary indexing.
+          </p>
         </div>
 
-        <div className="panel p-5 space-y-3">
-          <h4 className="font-semibold text-accent-400 text-sm">Action & Collision Integrity</h4>
-          <ul className="text-xs text-slate-300 space-y-2">
-            <li>• YOLO neural models identify objects, not human intent or complex altercation actions.</li>
-            <li>• Altercation indicators evaluate spatial proximity and motion energy, with modular slots for temporal action models (VideoMAE / SlowFast).</li>
-            <li>• All flagged incidents require investigator verification (Verified vs Dismissed False Positive).</li>
-          </ul>
+        <div className="panel p-6 space-y-3">
+          <h4 className="font-bold text-accent-400 text-sm">Zero Biometrics & No Facial Recognition</h4>
+          <p className="text-xs text-slate-300 leading-relaxed">
+            The platform strictly rejects biometric identity profiling. All detections are categorized by generic physical classes
+            (e.g., person, car, motorcycle, truck, bus) and dominant color extraction without individual identity inference.
+          </p>
         </div>
+
+        <div className="panel p-6 space-y-3">
+          <h4 className="font-bold text-accent-400 text-sm">Uncalibrated Optical Telemetry</h4>
+          <p className="text-xs text-slate-300 leading-relaxed">
+            All spatial speeds, Time-To-Collision (TTC), and distance metrics are uncalibrated pixel-space approximations unless an
+            extrinsic camera calibration matrix is configured. Metrics are provided for relative indicator scoring only.
+          </p>
+        </div>
+
+        <div className="panel p-6 space-y-3">
+          <h4 className="font-bold text-accent-400 text-sm">Human-in-the-Loop Audit Requirement</h4>
+          <p className="text-xs text-slate-300 leading-relaxed">
+            All AI-generated flags are preliminary physical indicators. Automated punitive or judicial decisions are explicitly prohibited;
+            every incident requires human investigator verification (Verified Incident vs False Positive).
+          </p>
+        </div>
+      </div>
+
+      <div className="panel p-6 border-amber-500/30 bg-amber-500/5 space-y-3">
+        <h4 className="font-bold text-amber-300 text-sm">Documented System Boundaries & Known Limitations</h4>
+        <ul className="text-xs text-slate-300 space-y-2 leading-relaxed">
+          <li>
+            • <strong>Mode 4 Altercation Detection:</strong> The current implementation evaluates spatial proximity and kinetic motion energy variation.
+            It does not include a temporal action recognition model (VideoMAE / SlowFast).
+          </li>
+          <li>
+            • <strong>Mode 3 Accident Detection:</strong> Collision courses and TTC calculations are 2D optical approximations. Perspective convergence
+            can generate potential collision flags that require human review to confirm physical contact.
+          </li>
+          <li>
+            • <strong>License Plate Recognition (OCR):</strong> The platform provides a field for manual criteria filtering; full automated OCR engine
+            integration is designated for future hardware-specific deployment.
+          </li>
+        </ul>
       </div>
     </div>
   );
 }
+
+// -------------------------------------------------------------------------
+// Panels for Upload Step
+// -------------------------------------------------------------------------
 
 function UploadPanel({
   dragOver,

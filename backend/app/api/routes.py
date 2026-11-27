@@ -232,6 +232,14 @@ def get_evidence_frame(
 # Investigation Platform Routes
 # -------------------------------------------------------------------------
 
+@router.get("/investigations", response_model=list[InvestigationJobResponse])
+def list_investigations(
+    settings: Settings = Depends(get_settings),
+) -> list[InvestigationJobResponse]:
+    manager = get_investigation_manager(settings)
+    return manager.list_investigations()
+
+
 @router.post("/investigations", response_model=InvestigationJobResponse)
 def create_investigation(
     request: InvestigationCreateRequest,

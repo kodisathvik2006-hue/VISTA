@@ -196,6 +196,30 @@ class InvestigationManager:
 
         return self._to_response(job_state)
 
+    def list_investigations(self) -> list[InvestigationJobResponse]:
+        """List all known investigations from disk persistence and active in-memory state."""
+        jobs_map: dict[str, InvestigationJobResponse] = {}
+
+        if self.settings.jobs_path.exists():
+            for result_file in self.settings.jobs_path.glob("inv_*_results.json"):
+                try:
+                    name = result_file.stem
+                    if name.startswith("inv_") and name.endswith("_results"):
+                        job_id = name[4:-8]
+                        if SAFE_ID.match(job_id):
+                            state = self._load_persisted_job(result_file)
+                            jobs_map[job_id] = self._to_response(state)
+                except Exception as exc:
+                    logger.warning("Failed loading persisted investigation %s: %s", result_file, exc)
+
+        with self._lock:
+            for job_id, state in self._jobs.items():
+                jobs_map[job_id] = self._to_response(state)
+
+        results = list(jobs_map.values())
+        results.sort(key=lambda j: j.created_at or "", reverse=True)
+        return results
+
     def get_investigation(self, job_id: str) -> InvestigationJobResponse:
         state = self._lookup_job(job_id)
         return self._to_response(state)

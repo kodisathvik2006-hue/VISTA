@@ -1,5 +1,0 @@
-fix: resolve browser video playback and tracker NoneType crash
-
-- Implement create_video_writer with Windows Media Foundation (MSMF) H.264 support so annotated videos and event clips play natively in all HTML5 browsers without codec error
-- Fix reset_tracker() in detector.py by cleanly resetting and deleting tracker attribute instead of assigning None, eliminating the 'NoneType has no len' error that silenced detections across frames
-- Ensure all 25 automated tests continue passing cleanly

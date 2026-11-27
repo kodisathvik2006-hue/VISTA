@@ -384,3 +384,32 @@ def test_repeated_zone_crossings_logic():
     assert len(crossing_events) == 1
     assert "Repeated Zone Crossing Indicator" in crossing_events[0].label
 
+
+def test_list_investigations_endpoint(client: TestClient, tmp_path):
+    """Verify GET /api/investigations returns list of investigations including newly created ones."""
+    video_path = tmp_path / "list_inv_test.mp4"
+    write_sample_video(video_path, frames=5, width=320, height=240, fps=10)
+
+    with video_path.open("rb") as f:
+        res = client.post("/api/videos/analyze", files={"file": ("list_inv_test.mp4", f, "video/mp4")})
+    assert res.status_code == 200
+    video_id = res.json()["id"]
+
+    req = InvestigationCreateRequest(
+        video_id=video_id,
+        mode=InvestigationMode.ACCIDENT_DETECTION,
+        accident_config=AccidentDetectionConfig(ttc_threshold_seconds=2.0),
+        max_frames=5,
+    )
+    inv_res = client.post("/api/investigations", json=req.model_dump())
+    assert inv_res.status_code == 200
+    created_id = inv_res.json()["job_id"]
+
+    # Call list investigations
+    list_res = client.get("/api/investigations")
+    assert list_res.status_code == 200
+    items = list_res.json()
+    assert isinstance(items, list)
+    assert any(item["job_id"] == created_id for item in items)
+
+

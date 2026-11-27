@@ -146,6 +146,14 @@ export async function createInvestigation(
   return (await response.json()) as InvestigationJobResponse;
 }
 
+export async function listInvestigations(): Promise<InvestigationJobResponse[]> {
+  const response = await fetch(`${API_BASE}/api/investigations`);
+  if (!response.ok) {
+    throw await parseError(response);
+  }
+  return (await response.json()) as InvestigationJobResponse[];
+}
+
 export async function getInvestigation(jobId: string): Promise<InvestigationJobResponse> {
   const response = await fetch(`${API_BASE}/api/investigations/${jobId}`);
   if (!response.ok) {
