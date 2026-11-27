@@ -78,3 +78,45 @@ def write_preview_jpeg(frame_bgr: np.ndarray, dest: Path) -> None:
     if not ok:
         raise bad_request("PREVIEW_FAILED", "A preview frame could not be encoded.")
     dest.write_bytes(encoded.tobytes())
+
+
+def create_video_writer(output_path: Path, fps: float, width: int, height: int) -> cv2.VideoWriter:
+    """
+    Creates an HTML5-compatible video writer.
+    On Windows, uses Windows Media Foundation (cv2.CAP_MSMF with H264),
+    producing native H.264 video streams that all browsers (Chrome, Edge, etc.)
+    can decode and play directly in <video> elements without black screen or codec errors.
+    Falls back to avc1 or mp4v if MSMF is not available.
+    """
+    import sys
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        try:
+            writer = cv2.VideoWriter(
+                str(output_path),
+                cv2.CAP_MSMF,
+                cv2.VideoWriter_fourcc(*"H264"),
+                fps,
+                (width, height),
+            )
+            if writer.isOpened():
+                return writer
+        except Exception:
+            pass
+
+    try:
+        writer = cv2.VideoWriter(
+            str(output_path),
+            cv2.VideoWriter_fourcc(*"avc1"),
+            fps,
+            (width, height),
+        )
+        if writer.isOpened():
+            return writer
+    except Exception:
+        pass
+
+    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+    return cv2.VideoWriter(str(output_path), fourcc, fps, (width, height))
+

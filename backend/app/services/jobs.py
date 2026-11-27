@@ -25,6 +25,7 @@ from app.schemas import (
     TrackedDetection,
 )
 from app.services import annotator, detector, storage
+from app.services.video import create_video_writer
 
 logger = logging.getLogger("neurovision.jobs")
 
@@ -243,15 +244,9 @@ class JobManager:
             # Initialize annotated video writer if requested
             if req.save_annotated_video:
                 self.settings.jobs_path.mkdir(parents=True, exist_ok=True)
-                fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-                annotated_out = cv2.VideoWriter(
-                    str(annotated_path),
-                    fourcc,
-                    fps,
-                    (width, height),
-                )
+                annotated_out = create_video_writer(annotated_path, fps, width, height)
                 if not annotated_out.isOpened():
-                    logger.warning("Could not initialize VideoWriter with mp4v codec.")
+                    logger.warning("Could not initialize VideoWriter for annotated video.")
                     annotated_out = None
 
             frame_idx = 0

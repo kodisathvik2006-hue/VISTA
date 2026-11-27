@@ -62,11 +62,18 @@ class YoloDetector:
         return sorted(list(set(indices))) if indices else None
 
     def reset_tracker(self) -> None:
-        """Reset ByteTrack tracker state."""
+        """Reset ByteTrack tracker state cleanly without NoneType errors."""
         try:
             if hasattr(self.model, "predictor") and self.model.predictor is not None:
                 if hasattr(self.model.predictor, "trackers"):
-                    self.model.predictor.trackers = None
+                    try:
+                        if isinstance(self.model.predictor.trackers, list):
+                            for t in self.model.predictor.trackers:
+                                if hasattr(t, "reset"):
+                                    t.reset()
+                    except Exception:
+                        pass
+                    delattr(self.model.predictor, "trackers")
         except Exception as exc:
             logger.debug("Failed to reset predictor trackers: %s", exc)
 

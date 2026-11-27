@@ -29,6 +29,7 @@ from app.schemas import (
     TrackedDetection,
 )
 from app.services import detector, storage
+from app.services.video import create_video_writer
 from app.services.investigations.color_extractor import extract_dominant_color
 from app.services.investigations.mode_accident import AccidentDetector
 from app.services.investigations.mode_altercation import AltercationActionRecognitionInterface
@@ -274,8 +275,7 @@ class InvestigationManager:
 
         cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
         self.settings.jobs_path.mkdir(parents=True, exist_ok=True)
-        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-        writer = cv2.VideoWriter(str(clip_path), fourcc, fps, (width, height))
+        writer = create_video_writer(clip_path, fps, width, height)
 
         curr = start_frame
         while cap.isOpened() and curr <= end_frame:
@@ -406,13 +406,7 @@ class InvestigationManager:
             # Initialize annotated video writer
             if req.save_annotated_video:
                 self.settings.jobs_path.mkdir(parents=True, exist_ok=True)
-                fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-                annotated_out = cv2.VideoWriter(
-                    str(annotated_path),
-                    fourcc,
-                    fps,
-                    (width, height),
-                )
+                annotated_out = create_video_writer(annotated_path, fps, width, height)
 
             # Initialize Mode-Specific Processor
             mode = req.mode

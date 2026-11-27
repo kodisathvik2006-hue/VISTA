@@ -1,9 +1,5 @@
-feat: implement interactive zone drawing UI for Mode 1 investigations
+fix: resolve browser video playback and tracker NoneType crash
 
-- Add ZoneDrawingCanvas.tsx with interactive polygon drawing, snap-to-close, undo, clear-all, edit, and delete
-- Support 4 zone classifications: Restricted, Observation, Entry, and Exit zones
-- Mathematical coordinate normalization accounting for canvas letterboxing and aspect ratio
-- Add Pydantic v2 field validator for ZonePolygon in backend schemas
-- Update SuspiciousActivityDetector to use custom zones and log fallback behavior
-- Add 5 new tests in test_investigation_modes.py (25/25 passing)
-- Zero TypeScript build errors
+- Implement create_video_writer with Windows Media Foundation (MSMF) H.264 support so annotated videos and event clips play natively in all HTML5 browsers without codec error
+- Fix reset_tracker() in detector.py by cleanly resetting and deleting tracker attribute instead of assigning None, eliminating the 'NoneType has no len' error that silenced detections across frames
+- Ensure all 25 automated tests continue passing cleanly
