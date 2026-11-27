@@ -5,7 +5,6 @@ import {
   createInvestigation,
   deleteInvestigation,
   getCandidates,
-  getHealth,
   getInvestigation,
   getInvestigationResults,
   listInvestigations,
@@ -15,7 +14,6 @@ import {
 import type {
   CandidateDetection,
   CandidatesResponse,
-  HealthResponse,
   InvestigationJobDetailResponse,
   InvestigationJobResponse,
   InvestigationMode,
@@ -66,9 +64,6 @@ function formatIsoDate(isoStr?: string | null): string {
 export default function App() {
   const [navSection, setNavSection] = useState<NavSection>("investigate");
   const [currentStep, setCurrentStep] = useState<WorkflowStep>("upload");
-
-  const [health, setHealth] = useState<HealthResponse | null>(null);
-  const [healthError, setHealthError] = useState<string | null>(null);
 
   // Video Upload State
   const [uploadStatus, setUploadStatus] = useState<UploadStatus>("idle");
@@ -121,26 +116,6 @@ export default function App() {
   // Polling ref for investigation job
   const pollTimerRef = useRef<number | null>(null);
   const videoPlayerRef = useRef<HTMLVideoElement | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    getHealth()
-      .then((data) => {
-        if (!cancelled) {
-          setHealth(data);
-          setHealthError(null);
-        }
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) {
-          setHealth(null);
-          setHealthError(error instanceof Error ? error.message : "API unreachable");
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   // Fetch history whenever history view is opened
   useEffect(() => {
@@ -514,19 +489,6 @@ export default function App() {
             </span>
           </NavButton>
         </nav>
-
-        {/* Bottom Engine Badge */}
-        <div className="mt-auto pt-6 border-t border-white/5">
-          <div className="rounded-xl border border-white/10 bg-ink-800/50 p-3 text-xs text-slate-400">
-            <div className="flex items-center justify-between font-mono text-[11px] text-slate-300">
-              <span>VISTA Core</span>
-              <span className="text-accent-400 font-semibold">v0.2.0</span>
-            </div>
-            <p className="mt-1 text-[11px] text-slate-400">
-              YOLOv8n Object Inference & ByteTrack Motion Engine.
-            </p>
-          </div>
-        </div>
       </aside>
 
       {/* Main Workspace Area */}
@@ -557,7 +519,6 @@ export default function App() {
                 : "OpenCV container-level validation with path-isolated UUID governance."}
             </p>
           </div>
-          <HealthBadge health={health} error={healthError} />
         </header>
 
         {/* VIEW 1: INVESTIGATION HISTORY */}
@@ -1650,28 +1611,6 @@ function NavButton({
     >
       {children}
     </button>
-  );
-}
-
-function HealthBadge({ health, error }: { health: HealthResponse | null; error: string | null }) {
-  if (error) {
-    return (
-      <div className="rounded-full border border-red-400/40 bg-red-500/10 px-3 py-1 text-xs text-red-200">
-        API offline — {error}
-      </div>
-    );
-  }
-  if (!health) {
-    return (
-      <div className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs text-slate-300">
-        Checking API…
-      </div>
-    );
-  }
-  return (
-    <div className="rounded-full border border-accent-500/30 bg-accent-500/10 px-3 py-1 text-xs text-accent-400 font-mono">
-      {health.service} v{health.version} · {health.device?.toUpperCase()} · YOLO & ByteTrack {health.ai_tracking ? "Ready" : "Offline"}
-    </div>
   );
 }
 
